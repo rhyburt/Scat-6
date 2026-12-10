@@ -189,6 +189,22 @@
   .badge.dx-no { background: var(--ok-soft); color: var(--ok); }
   .badge.dx-deferred { background: var(--accent-soft); color: var(--accent); }
   .badge.dx-incomplete { background: var(--paper-soft); color: var(--ink-mute); }
+  .badge.type-baseline { background: #eceff4; color: #3b4a5e; }
+  .badge.type-postinjury { background: #fdf0e1; color: #9a5300; }
+  .assessment-card .badges { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  .type-filter { display: flex; gap: 6px; margin: -12px 0 14px; flex-wrap: wrap; }
+  .type-filter button {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 6px 12px;
+    font-size: 13px;
+    color: var(--ink-mute);
+    cursor: pointer;
+    min-height: 34px;
+  }
+  .type-filter button.active { background: var(--ink); border-color: var(--ink); color: #fff; }
 
   .assessment-card .delete-btn {
     background: transparent;
@@ -793,6 +809,7 @@
       </div>
     </div>
     <button class="new-btn" onclick="createNewAssessment()">+ New Assessment</button>
+    <div id="typeFilter" class="type-filter"></div>
     <div id="assessmentList" class="assessment-list"></div>
   </div>
 </div>
@@ -1368,6 +1385,7 @@ function updateIndexEntry(id, data) {
     injuryDate: data.injuryDate || "",
     team: data.team || "",
     dxConc: data.dxConc || "",
+    evalType: data.evalType || "",
     updated: Date.now(),
   };
   if (existing >= 0) idx[existing] = entry;
@@ -1480,9 +1498,36 @@ document.getElementById("modal").addEventListener("click", (e) => {
 });
 
 // ---- Library rendering ----
+let libraryFilter = "all";
+const EVAL_TYPE_LABELS = { baseline: "Baseline", postinjury: "Post-injury" };
+// Assessments saved before evalType was added to the index: read it from the full record
+function entryEvalType(e) {
+  if (e.evalType !== undefined) return e.evalType;
+  try { return (JSON.parse(localStorage.getItem(STORAGE_PREFIX + e.id) || "{}").evalType) || ""; }
+  catch { return ""; }
+}
+function setLibraryFilter(f) {
+  libraryFilter = f;
+  renderLibrary();
+}
 function renderLibrary() {
   const list = document.getElementById("assessmentList");
-  const idx = getIndex();
+  const filterBar = document.getElementById("typeFilter");
+  const all = getIndex().map(e => ({ ...e, evalType: entryEvalType(e) }));
+  const counts = { all: all.length, baseline: 0, postinjury: 0 };
+  all.forEach(e => { if (counts[e.evalType] !== undefined) counts[e.evalType]++; });
+  filterBar.innerHTML = all.length === 0 ? "" : [["all", "All"], ["baseline", "Baseline"], ["postinjury", "Post-injury"]]
+    .map(([k, label]) => `<button class="${libraryFilter === k ? "active" : ""}" onclick="setLibraryFilter('${k}')">${label} (${counts[k]})</button>`)
+    .join("");
+  const idx = libraryFilter === "all" ? all : all.filter(e => e.evalType === libraryFilter);
+  if (all.length > 0 && idx.length === 0) {
+    list.innerHTML = `
+      <div class="empty-state">
+        <h2>No ${EVAL_TYPE_LABELS[libraryFilter].toLowerCase()} assessments</h2>
+        <p>Set the type in the Symptom Evaluation section of an assessment.</p>
+      </div>`;
+    return;
+  }
   if (idx.length === 0) {
     list.innerHTML = `
       <div class="empty-state">
@@ -1496,6 +1541,10 @@ function renderLibrary() {
     const dxClass = e.dxConc === "Yes" ? "dx-yes" : e.dxConc === "No" ? "dx-no" : e.dxConc === "Deferred" ? "dx-deferred" : "dx-incomplete";
     const dxLabel = e.dxConc ? `Dx: ${e.dxConc}` : "In progress";
     const dateStr = e.examDate ? new Date(e.examDate).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "No date";
+    const typeLabel = EVAL_TYPE_LABELS[e.evalType];
+    const typeBadge = typeLabel ? `<span class="badge type-${e.evalType}">${typeLabel}</span>` : "";
+    const injuryStr = e.evalType === "postinjury" && e.injuryDate
+      ? new Date(e.injuryDate).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
     const updated = new Date(e.updated).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
     return `
       <div class="assessment-card" onclick="goToAssessment('${e.id}')">
@@ -1503,9 +1552,13 @@ function renderLibrary() {
         <div class="meta">
           <span>📅 ${dateStr}</span>
           ${e.team ? `<span>· ${escapeHtml(e.team)}</span>` : ""}
+          ${injuryStr ? `<span>· Injured ${injuryStr}</span>` : ""}
         </div>
         <div class="footer">
-          <span class="badge ${dxClass}">${dxLabel}</span>
+          <div class="badges">
+            ${typeBadge}
+            <span class="badge ${dxClass}">${dxLabel}</span>
+          </div>
           <button class="delete-btn" onclick="event.stopPropagation(); deleteFromLibrary('${e.id}', '${escapeHtml(e.name).replace(/'/g, "\\'")}')">Delete</button>
         </div>
       </div>`;
