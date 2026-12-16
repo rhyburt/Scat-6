@@ -205,6 +205,17 @@
     min-height: 34px;
   }
   .type-filter button.active { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .age-filter { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; font-size: 13px; color: var(--ink-mute); }
+  .age-filter select {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 6px 12px;
+    font-size: 13px;
+    color: var(--ink);
+    min-height: 34px;
+  }
+  .badge.age-group { background: #e8f0fb; color: #1b3a6b; }
 
   .assessment-card .delete-btn {
     background: transparent;
@@ -810,6 +821,7 @@
     </div>
     <button class="new-btn" onclick="createNewAssessment()">+ New Assessment</button>
     <div id="typeFilter" class="type-filter"></div>
+    <div id="ageFilter" class="age-filter"></div>
     <div id="assessmentList" class="assessment-list"></div>
   </div>
 </div>
@@ -1384,6 +1396,7 @@ function updateIndexEntry(id, data) {
     examDate: data.examDate || "",
     injuryDate: data.injuryDate || "",
     team: data.team || "",
+    dob: data.dob || "",
     dxConc: data.dxConc || "",
     evalType: data.evalType || "",
     updated: Date.now(),
@@ -1510,21 +1523,72 @@ function setLibraryFilter(f) {
   libraryFilter = f;
   renderLibrary();
 }
+
+// ---- Age groups ----
+// UK football convention: the season runs 1 Sep to 31 Aug, and a player's age group is
+// "U" + (their age on 31 Aug at the start of that season + 1). The season used is the one
+// containing the assessment's exam date (today if the exam date is blank).
+const AGE_GROUP_FILTERS = ["U9", "U10", "U11", "U12", "U13", "U14", "U15", "U16"];
+let ageFilter = "all";
+function entryDob(e) {
+  if (e.dob !== undefined) return e.dob;
+  try { return (JSON.parse(localStorage.getItem(STORAGE_PREFIX + e.id) || "{}").dob) || ""; }
+  catch { return ""; }
+}
+function parseYMD(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || "");
+  return m ? { y: +m[1], m: +m[2], d: +m[3] } : null;
+}
+function ageGroupFor(dob, refDate) {
+  const b = parseYMD(dob);
+  if (!b) return "";
+  const r = parseYMD(refDate) || parseYMD(new Date().toISOString().slice(0, 10));
+  const seasonStartYear = r.m >= 9 ? r.y : r.y - 1;
+  // Age on 31 August of the season's start year
+  let age = seasonStartYear - b.y;
+  if (b.m > 8) age -= 1; // birthday (Sep–Dec) not yet reached by 31 Aug
+  const group = age + 1;
+  if (group < 6) return "";
+  return group <= 23 ? "U" + group : "Senior";
+}
+function setAgeFilter(f) {
+  ageFilter = f;
+  renderLibrary();
+}
 function renderLibrary() {
   const list = document.getElementById("assessmentList");
   const filterBar = document.getElementById("typeFilter");
-  const all = getIndex().map(e => ({ ...e, evalType: entryEvalType(e) }));
-  const counts = { all: all.length, baseline: 0, postinjury: 0 };
-  all.forEach(e => { if (counts[e.evalType] !== undefined) counts[e.evalType]++; });
+  const ageBar = document.getElementById("ageFilter");
+  const all = getIndex().map(e => {
+    const evalType = entryEvalType(e);
+    return { ...e, evalType, ageGroup: ageGroupFor(entryDob(e), e.examDate) };
+  });
+  // Each filter's counts reflect the other filter's current selection
+  const byAge = ageFilter === "all" ? all : all.filter(e => e.ageGroup === ageFilter);
+  const byType = libraryFilter === "all" ? all : all.filter(e => e.evalType === libraryFilter);
+  const counts = { all: byAge.length, baseline: 0, postinjury: 0 };
+  byAge.forEach(e => { if (counts[e.evalType] !== undefined) counts[e.evalType]++; });
   filterBar.innerHTML = all.length === 0 ? "" : [["all", "All"], ["baseline", "Baseline"], ["postinjury", "Post-injury"]]
     .map(([k, label]) => `<button class="${libraryFilter === k ? "active" : ""}" onclick="setLibraryFilter('${k}')">${label} (${counts[k]})</button>`)
     .join("");
-  const idx = libraryFilter === "all" ? all : all.filter(e => e.evalType === libraryFilter);
+  const ageCounts = {};
+  byType.forEach(e => { ageCounts[e.ageGroup] = (ageCounts[e.ageGroup] || 0) + 1; });
+  ageBar.innerHTML = all.length === 0 ? "" : `
+    <label for="ageGroupSelect">Age group</label>
+    <select id="ageGroupSelect" onchange="setAgeFilter(this.value)">
+      <option value="all"${ageFilter === "all" ? " selected" : ""}>All ages (${byType.length})</option>
+      ${AGE_GROUP_FILTERS.map(g => `<option value="${g}"${ageFilter === g ? " selected" : ""}>${g} (${ageCounts[g] || 0})</option>`).join("")}
+    </select>`;
+  const idx = byType.filter(e => ageFilter === "all" || e.ageGroup === ageFilter);
   if (all.length > 0 && idx.length === 0) {
+    const what = [ageFilter !== "all" ? ageFilter : "", libraryFilter !== "all" ? EVAL_TYPE_LABELS[libraryFilter].toLowerCase() : ""]
+      .filter(Boolean).join(" ");
     list.innerHTML = `
       <div class="empty-state">
-        <h2>No ${EVAL_TYPE_LABELS[libraryFilter].toLowerCase()} assessments</h2>
-        <p>Set the type in the Symptom Evaluation section of an assessment.</p>
+        <h2>No ${what} assessments</h2>
+        <p>${ageFilter !== "all"
+          ? "Age group comes from the athlete's date of birth (season cut-off 31 August)."
+          : "Set the type in the Symptom Evaluation section of an assessment."}</p>
       </div>`;
     return;
   }
@@ -1543,6 +1607,7 @@ function renderLibrary() {
     const dateStr = e.examDate ? new Date(e.examDate).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "No date";
     const typeLabel = EVAL_TYPE_LABELS[e.evalType];
     const typeBadge = typeLabel ? `<span class="badge type-${e.evalType}">${typeLabel}</span>` : "";
+    const ageBadge = e.ageGroup ? `<span class="badge age-group">${e.ageGroup}</span>` : "";
     const injuryStr = e.evalType === "postinjury" && e.injuryDate
       ? new Date(e.injuryDate).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
     const updated = new Date(e.updated).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -1556,6 +1621,7 @@ function renderLibrary() {
         </div>
         <div class="footer">
           <div class="badges">
+            ${ageBadge}
             ${typeBadge}
             <span class="badge ${dxClass}">${dxLabel}</span>
           </div>
